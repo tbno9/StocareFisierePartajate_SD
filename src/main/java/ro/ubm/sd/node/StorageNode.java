@@ -4,6 +4,7 @@ import ro.ubm.sd.common.Args;
 import ro.ubm.sd.common.Protocol;
 
 import java.io.*;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
@@ -26,13 +27,15 @@ public class StorageNode {
     private final int port;
     private final Path dataDir;
     private final boolean coordinator;
+    private final InetAddress group;
 
-    public StorageNode(String id, String host, int port, Path dataDir, boolean coordinator) {
+    public StorageNode(String id, String host, int port, Path dataDir, boolean coordinator, InetAddress group) {
         this.id = id;
         this.host = host;
         this.port = port;
         this.dataDir = dataDir;
         this.coordinator = coordinator;
+        this.group = group;
     }
 
     public void start() throws IOException {
@@ -40,7 +43,7 @@ public class StorageNode {
         String rol = coordinator ? "coordonator" : "nod de stocare";
         System.out.printf("[%s] pornit: port %d, director %s, rol: %s%n",
                 id, port, dataDir, rol);
-        // Etapa 2: aici porneste descoperirea prin UDP multicast (inainte de bucla serverului, care nu se termina).
+        new Discovery(id, port, group).start(); // inainte de bucla serverului, care nu se termina
         // Etapa 3: aici porneste trimiterea de heartbeat-uri.
         try (ServerSocket server = new ServerSocket(port)) {
             while (true) {
@@ -131,7 +134,7 @@ public class StorageNode {
 
     private static void usage() {
         System.err.println("Utilizare: StorageNode --id <id> --port <port> --dir <director> "
-                + "[--host <adresa>] [--coordinator]");
+                + "[--host <adresa>] [--group <adresa multicast>] [--coordinator]");
     }
 
     public static void main(String[] argv) {
@@ -144,8 +147,13 @@ public class StorageNode {
             }
             Path dir = Paths.get(args.require("dir"));
             String host = args.get("host", "localhost");
+            // shortcut: 17 e ales de noi; echipa k foloseste 239.255.0.k, de schimbat cand stim k
+            InetAddress group = InetAddress.getByName(args.get("group", "239.255.0.17"));
+            if (!group.isMulticastAddress()) {
+                throw new IllegalArgumentException("--group trebuie sa fie adresa multicast: " + group.getHostAddress());
+            }
 
-            new StorageNode(id, host, port, dir, args.has("coordinator")).start();
+            new StorageNode(id, host, port, dir, args.has("coordinator"), group).start();
         } catch (IllegalArgumentException e) {
             System.err.println("Eroare: " + e.getMessage());
             usage();
