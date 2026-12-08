@@ -5,9 +5,11 @@ import java.net.DatagramPacket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -17,6 +19,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class Discovery {
 
     public static final int PORT = 4446;
+    // shortcut: 17 e ales de noi; echipa k foloseste 239.255.0.k, de schimbat cand stim k
+    public static final String DEFAULT_GROUP = "239.255.0.17";
     private static final long INTERVAL_MS = 2000;
 
     /** Un nod auzit pe grup. Adresa vine din datagrama, nu din mesaj. */
@@ -45,6 +49,40 @@ public class Discovery {
         socket.joinGroup(group, null);   // null = interfata implicita
         daemon(() -> announceLoop(socket));
         daemon(() -> listenLoop(socket));
+    }
+
+    /** Valideaza argumentul --group (folosit de nod si de client). */
+    public static InetAddress parseGroup(String text) throws IOException {
+        InetAddress group = InetAddress.getByName(text);
+        if (!group.isMulticastAddress()) {
+            throw new IllegalArgumentException("--group trebuie sa fie adresa multicast: " + group.getHostAddress());
+        }
+        return group;
+    }
+
+    /** Asculta grupul timp de millis ms, fara sa se anunte (pentru client). Rezultat ordonat dupa id. */
+    public static Map<String, Member> listen(InetAddress groupAddress, long millis) throws IOException {
+        Map<String, Member> found = new TreeMap<>();
+        InetSocketAddress group = new InetSocketAddress(groupAddress, PORT);
+        try (MulticastSocket socket = new MulticastSocket(PORT)) {
+            socket.joinGroup(group, null);
+            byte[] buffer = new byte[1500];
+            long end = System.currentTimeMillis() + millis;
+            for (long left = millis; left > 0; left = end - System.currentTimeMillis()) {
+                socket.setSoTimeout((int) left);
+                DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                try {
+                    socket.receive(packet);
+                } catch (SocketTimeoutException e) {
+                    break;
+                }
+                Member m = parse(new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8),
+                        packet.getAddress());
+                if (m != null) found.put(m.id(), m);
+            }
+            socket.leaveGroup(group, null);
+        }
+        return found;
     }
 
     /** Nodurile cunoscute (Etapa 3 le va elimina pe cele tacute, dupa lastSeen). */

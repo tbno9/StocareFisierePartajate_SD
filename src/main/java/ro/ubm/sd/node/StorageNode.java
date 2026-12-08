@@ -147,11 +147,7 @@ public class StorageNode {
             }
             Path dir = Paths.get(args.require("dir"));
             String host = args.get("host", "localhost");
-            // shortcut: 17 e ales de noi; echipa k foloseste 239.255.0.k, de schimbat cand stim k
-            InetAddress group = InetAddress.getByName(args.get("group", "239.255.0.17"));
-            if (!group.isMulticastAddress()) {
-                throw new IllegalArgumentException("--group trebuie sa fie adresa multicast: " + group.getHostAddress());
-            }
+            InetAddress group = Discovery.parseGroup(args.get("group", Discovery.DEFAULT_GROUP));
 
             new StorageNode(id, host, port, dir, args.has("coordinator"), group).start();
         } catch (IllegalArgumentException e) {
