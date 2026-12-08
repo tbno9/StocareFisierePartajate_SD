@@ -1,11 +1,15 @@
 package ro.ubm.sd.node;
 
 import ro.ubm.sd.common.Args;
+import ro.ubm.sd.common.Protocol;
 
-import java.io.IOException;
+import java.io.*;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.Set;
 
 /**
@@ -36,8 +40,87 @@ public class StorageNode {
         String rol = coordinator ? "coordonator" : "nod de stocare";
         System.out.printf("[%s] pornit: port %d, director %s, rol: %s%n",
                 id, port, dataDir, rol);
-        // Etapa 2: aici pornesc serverul TCP si descoperirea prin UDP multicast.
+        // Etapa 2: aici porneste descoperirea prin UDP multicast (inainte de bucla serverului, care nu se termina).
         // Etapa 3: aici porneste trimiterea de heartbeat-uri.
+        try (ServerSocket server = new ServerSocket(port)) {
+            while (true) {
+                Socket socket = server.accept();               // asteapta urmatorul client
+                new Thread(() -> handle(socket)).start();      // il serveste pe un fir separat
+            }
+        }
+    }
+
+    /** O conexiune = o cerere: citeste antetul, raspunde, inchide. */
+    private void handle(Socket socket) {
+        try (socket;
+             DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()))) {
+            String[] h = Protocol.readHeader(in);
+            switch (h[0]) {
+                case "PUT" -> handlePut(h, in, out);
+                case "GET" -> handleGet(h, out);
+                default -> Protocol.writeHeader(out, "ERROR comanda necunoscuta: " + h[0]);
+            }
+        } catch (IOException e) {
+            log("conexiune intrerupta: " + e.getMessage());
+        }
+    }
+
+    // PUT <nume> <dimensiune> <sha256> + octeti
+    private void handlePut(String[] h, DataInputStream in, DataOutputStream out) throws IOException {
+        Path target = h.length == 4 ? fileIn(h[1]) : null;
+        long size = h.length == 4 ? parseSize(h[2]) : -1;
+        if (target == null || size < 0) {
+            Protocol.writeHeader(out, "ERROR antet invalid");
+            return;
+        }
+        Path tmp = Files.createTempFile(dataDir, h[1] + "-", ".part"); // nume unic: doua PUT simultane nu se calca
+        try {
+            String actual = Protocol.receiveBytes(in, size, tmp);
+            if (!actual.equals(h[3])) {
+                Protocol.writeHeader(out, "ERROR checksum diferit");
+                return;
+            }
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            log("stocat " + h[1] + " (" + size + " octeti)");
+            Protocol.writeHeader(out, "STORED " + actual);
+        } finally {
+            Files.deleteIfExists(tmp); // dupa eroare nu ramane niciun .part
+        }
+    }
+
+    // GET <nume>  ->  FILE <dimensiune> <sha256> + octeti, sau NOT_FOUND
+    private void handleGet(String[] h, DataOutputStream out) throws IOException {
+        Path file = h.length == 2 ? fileIn(h[1]) : null;
+        if (file == null || !Files.isRegularFile(file)) {
+            Protocol.writeHeader(out, "NOT_FOUND");
+            return;
+        }
+        Protocol.writeHeader(out, "FILE " + Files.size(file) + " " + Protocol.checksum(file));
+        try (InputStream data = Files.newInputStream(file)) {
+            data.transferTo(out);   // pe bucati, oricat de mare e fisierul
+        }
+        out.flush();
+        log("trimis " + h[1]);
+    }
+
+    /** Calea fisierului in directorul nodului, sau null daca numele iese din director (ex. "../x") sau e un .part. */
+    private Path fileIn(String name) {
+        Path dir = dataDir.toAbsolutePath().normalize();
+        Path p = dir.resolve(name).normalize();
+        return dir.equals(p.getParent()) && !name.endsWith(".part") ? p : null;
+    }
+
+    private static long parseSize(String s) {
+        try {
+            return Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private void log(String msg) {
+        System.out.printf("[%s] %s%n", id, msg);
     }
 
     public String getId() { return id; }
@@ -68,7 +151,7 @@ public class StorageNode {
             usage();
             System.exit(2);
         } catch (IOException e) {
-            System.err.println("Nu pot crea directorul de date: " + e.getMessage());
+            System.err.println("Eroare la pornire: " + e.getMessage());
             System.exit(1);
         }
     }
